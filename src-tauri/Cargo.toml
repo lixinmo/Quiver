@@ -1,0 +1,35 @@
+[package]
+name = "quiver"
+version = "0.1.0"
+description = "Quiver — 合规多账号 AI 编程凭证管理桌面应用"
+authors = ["Quiver"]
+edition = "2021"
+
+[lib]
+name = "quiver_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "0.32", features = ["bundled"] }
+tokio = { version = "1", features = ["rt-multi-thread", "process", "sync", "time", "macros", "io-util"] }
+portable-pty = "0.8"
+aes-gcm = "0.10"
+base64 = "0.22"
+sha2 = "0.10"
+hex = "0.4"
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1", features = ["v4"] }
+dirs = "5"
+thiserror = "2"
+regex = "1"
+once_cell = "1"
+
+[dev-dependencies]
+tempfile = "3"
+rand = "0.8"
