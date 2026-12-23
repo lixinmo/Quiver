@@ -76,6 +76,31 @@ pub trait PlatformAdapter: Send + Sync {
         compute_claude_keychain_service(config_dir)
     }
 
+    /// 读取官方 `claude` CLI 的 OAuth 凭据 JSON（macOS 走系统钥匙串，Windows 走 `.credentials.json`）。
+    fn claude_cli_oauth_read(&self, config_dir: Option<&Path>) -> QuiverResult<Option<String>> {
+        let svc = self.claude_keychain_service(config_dir);
+        let acct = self.claude_keychain_account();
+        self.keychain_read(&svc, &acct)
+    }
+
+    /// 写入官方 `claude` CLI 的 OAuth 凭据 JSON。
+    fn claude_cli_oauth_write(
+        &self,
+        config_dir: Option<&Path>,
+        oauth_compact_json: &str,
+    ) -> QuiverResult<()> {
+        let svc = self.claude_keychain_service(config_dir);
+        let acct = self.claude_keychain_account();
+        self.keychain_write(&svc, &acct, oauth_compact_json)
+    }
+
+    /// 删除官方 `claude` CLI 的 OAuth 凭据（用于清理一次性沙盒）。
+    fn claude_cli_oauth_delete(&self, config_dir: Option<&Path>) -> QuiverResult<()> {
+        let svc = self.claude_keychain_service(config_dir);
+        let acct = self.claude_keychain_account();
+        self.keychain_delete(&svc, &acct)
+    }
+
     fn encode_agy_keychain_secret(&self, payload_json: &str) -> String {
         encode_go_keyring_base64(payload_json)
     }

@@ -85,7 +85,7 @@ struct Sandbox<'a> {
     dir: PathBuf,
     work_dir: PathBuf,
     tmp_dir: PathBuf,
-    claude_kc: Option<(String, String)>,
+    claude_cfg: Option<PathBuf>,
     keep: bool,
     platform: &'a dyn PlatformAdapter,
 }
@@ -118,7 +118,7 @@ impl<'a> Sandbox<'a> {
             dir,
             work_dir,
             tmp_dir,
-            claude_kc: None,
+            claude_cfg: None,
             keep: false,
             platform,
         })
@@ -130,8 +130,8 @@ impl Drop for Sandbox<'_> {
         if self.keep {
             return;
         }
-        if let Some((ref svc, ref acct)) = self.claude_kc {
-            let _ = self.platform.keychain_delete(svc, acct);
+        if let Some(ref cfg_dir) = self.claude_cfg {
+            let _ = self.platform.claude_cli_oauth_delete(Some(cfg_dir));
         }
         let _ = fs::remove_dir_all(&self.dir);
     }
@@ -353,9 +353,7 @@ fn stable_install_id(
 fn delete_sandbox_artifacts(path: &Path, platform: &dyn PlatformAdapter) {
     let claude_cfg = path.join("claude-config");
     if claude_cfg.exists() {
-        let svc = platform.claude_keychain_service(Some(&claude_cfg));
-        let acct = platform.claude_keychain_account();
-        let _ = platform.keychain_delete(&svc, &acct);
+        let _ = platform.claude_cli_oauth_delete(Some(&claude_cfg));
     }
     let _ = fs::remove_dir_all(path);
 }
@@ -417,9 +415,7 @@ fn rescue_sandbox_dir(
         }
         Provider::Claude => {
             let cfg_dir = dir.join("claude-config");
-            let scoped_svc = platform.claude_keychain_service(Some(&cfg_dir));
-            let acct = platform.claude_keychain_account();
-            let Some(new_raw) = platform.keychain_read(&scoped_svc, &acct)? else {
+            let Some(new_raw) = platform.claude_cli_oauth_read(Some(&cfg_dir))? else {
                 return Ok(false);
             };
             let Ok(new_oauth) = serde_json::from_str::<Value>(&new_raw) else {
@@ -448,8 +444,7 @@ fn rescue_sandbox_dir(
                         .map(|e| e.trim().eq_ignore_ascii_case(meta.email.trim()))
                         .unwrap_or(true);
                     if email_ok && new_fresh > claude_cred_freshness(&g_cred.oauth_json) {
-                        let global_svc = platform.claude_keychain_service(None);
-                        platform.keychain_write(&global_svc, &acct, &new_raw)?;
+                        platform.claude_cli_oauth_write(None, &new_raw)?;
                         rescued = true;
                     }
                 }
@@ -783,8 +778,6 @@ fn run_claude_sandboxed(
     let cfg = sandbox.dir.join("claude-config");
     ensure_private_dir(&cfg)?;
 
-    let global_svc = platform.claude_keychain_service(None);
-    let acct = platform.claude_keychain_account();
     let mut global_kc_orig: Option<String> = None;
 
     let cred: ClaudeVaultCredential = if account.is_active {
@@ -795,7 +788,7 @@ fn run_claude_sandboxed(
                 .map(|e| e.trim().eq_ignore_ascii_case(account.email.trim()))
                 .unwrap_or(true);
             if email_ok {
-                global_kc_orig = platform.keychain_read(&global_svc, &acct).ok().flatten();
+                global_kc_orig = platform.claude_cli_oauth_read(None).ok().flatten();
                 from_global = Some(g_cred);
             }
         }
@@ -833,12 +826,14 @@ fn run_claude_sandboxed(
         &serde_json::to_string_pretty(&claude_doc)?,
     )?;
 
-    let scoped_svc = platform.claude_keychain_service(Some(&cfg));
     let oauth_compact = serde_json::to_string(&cred.oauth_json)?;
-    platform.keychain_write(&scoped_svc, &acct, &oauth_compact)?;
-    sandbox.claude_kc = Some((scoped_svc.clone(), acct.clone()));
+    platform.claude_cli_oauth_write(Some(&cfg), &oauth_compact)?;
+    sandbox.claude_cfg = Some(cfg.clone());
 
-    let cfg_str = cfg.to_string_lossy().trim_end_matches('/').to_string();
+    let cfg_str = cfg
+        .to_string_lossy()
+        .trim_end_matches(&['/', '\\'][..])
+        .to_string();
 
     sandbox.keep = true;
 
@@ -912,7 +907,7 @@ fn run_claude_sandboxed(
 
     let wb_result: QuiverResult<Vec<String>> = (|| {
         let mut wb_warnings = Vec::new();
-        if let Some(new_raw) = platform.keychain_read(&scoped_svc, &acct)? {
+        if let Some(new_raw) = platform.claude_cli_oauth_read(Some(&cfg))? {
             if new_raw != oauth_compact {
                 let new_oauth = serde_json::from_str::<Value>(&new_raw)?;
                 let updated = ClaudeVaultCredential {
@@ -922,12 +917,12 @@ fn run_claude_sandboxed(
                 store.write_claude_credential(platform, &account.id, &updated)?;
                 if account.is_active {
                     if let Some(ref orig_global) = global_kc_orig {
-                        let cur_global = platform.keychain_read(&global_svc, &acct)?;
+                        let cur_global = platform.claude_cli_oauth_read(None)?;
                         if cur_global.as_deref() == Some(orig_global.as_str()) {
-                            platform.keychain_write(&global_svc, &acct, &new_raw)?;
+                            platform.claude_cli_oauth_write(None, &new_raw)?;
                         } else {
                             wb_warnings.push(
-                                "全局 Claude 钥匙串凭证在唤醒期间被其他程序更新，未覆盖"
+                                "全局 Claude 凭证在唤醒期间被其他程序更新，未覆盖"
                                     .to_string(),
                             );
                         }
@@ -1065,10 +1060,13 @@ fn run_agy_sandboxed(
     let tmp_str = sandbox.tmp_dir.to_string_lossy().to_string();
     let envs = [
         ("HOME", home_str.as_str()),
+        ("USERPROFILE", home_str.as_str()),
         ("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "true"),
         ("AGY_CLI_DISABLE_AUTO_UPDATE", "1"),
         ("AGY_CLI_NONINTERACTIVE_HEADLESS", "1"),
         ("TMPDIR", tmp_str.as_str()),
+        ("TEMP", tmp_str.as_str()),
+        ("TMP", tmp_str.as_str()),
     ];
 
     sandbox.keep = true;
@@ -1222,10 +1220,13 @@ pub fn agy_list_models_sandboxed(
     let tmp_str = sandbox.tmp_dir.to_string_lossy().to_string();
     let envs = [
         ("HOME", home_str.as_str()),
+        ("USERPROFILE", home_str.as_str()),
         ("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "true"),
         ("AGY_CLI_DISABLE_AUTO_UPDATE", "1"),
         ("AGY_CLI_NONINTERACTIVE_HEADLESS", "1"),
         ("TMPDIR", tmp_str.as_str()),
+        ("TEMP", tmp_str.as_str()),
+        ("TMP", tmp_str.as_str()),
     ];
 
     let out = run_cli_command_ex(

@@ -103,14 +103,31 @@ pub fn detect_agy_conflicts(
 
 fn extract_app_bundle_path(command: &str) -> Option<String> {
     let trimmed = command.trim().trim_start_matches('"');
-    let idx = trimmed.find(".app")?;
-    let end = idx + ".app".len();
-    let candidate = trimmed[..end].trim();
-    if candidate.is_empty() {
-        None
-    } else {
-        Some(candidate.to_string())
+    if let Some(idx) = trimmed.find(".app") {
+        let end = idx + ".app".len();
+        let candidate = trimmed[..end].trim();
+        if !candidate.is_empty() {
+            return Some(candidate.to_string());
+        }
     }
+    let raw = command.trim();
+    if let Some(rest) = raw.strip_prefix('"') {
+        if let Some(end) = rest.find('"') {
+            let candidate = rest[..end].trim();
+            if candidate.to_ascii_lowercase().ends_with(".exe") && candidate.contains(":\\") {
+                return Some(candidate.to_string());
+            }
+        }
+    } else {
+        let lower = raw.to_ascii_lowercase();
+        if let Some(idx) = lower.find(".exe") {
+            let candidate = raw[..idx + 4].trim();
+            if candidate.contains(":\\") {
+                return Some(candidate.to_string());
+            }
+        }
+    }
+    None
 }
 
 fn build_conflict_report(
@@ -120,22 +137,28 @@ fn build_conflict_report(
 ) -> ConflictReport {
     let mut desktop_process_count = 0usize;
     let mut desktop_app_path: Option<String> = None;
+    let mut fallback_desktop_path: Option<String> = None;
     let mut cli_sessions = Vec::new();
 
     for p in &processes {
         if p.is_desktop_app {
             desktop_process_count += 1;
             if desktop_app_path.is_none()
-                && p.command.contains("/Antigravity.app/Contents/MacOS/Antigravity")
+                && (p.command.contains("/Antigravity.app/Contents/MacOS/Antigravity")
+                    || (p.command.to_ascii_lowercase().contains("antigravity.exe")
+                        && !p.command.contains("--type=")))
             {
                 desktop_app_path = extract_app_bundle_path(&p.command);
+            } else if fallback_desktop_path.is_none() {
+                fallback_desktop_path = extract_app_bundle_path(&p.command);
             }
         } else {
             cli_sessions.push(p.clone());
         }
     }
 
-    let desktop_running = desktop_app_path.is_some();
+    let desktop_app_path = desktop_app_path.or(fallback_desktop_path);
+    let desktop_running = desktop_process_count > 0;
     let mut report = ConflictReport {
         provider: Provider::Agy,
         processes,

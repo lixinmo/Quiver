@@ -163,7 +163,9 @@ pub fn read_global_agy_credential(
 
 pub fn query_agy_login_status_email(platform: &dyn PlatformAdapter) -> Option<String> {
     let bin = platform.resolve_cli(Provider::Agy)?;
-    let out = Command::new(bin)
+    let mut cmd = Command::new(bin);
+    crate::cli::process_util::configure_no_window(&mut cmd);
+    let out = cmd
         .args(["login", "--status"])
         .env("PATH", crate::cli::process_util::augmented_path())
         .stdin(std::process::Stdio::null())
@@ -220,9 +222,7 @@ fn capture_current_agy(
 pub fn read_global_claude_credential(
     platform: &dyn PlatformAdapter,
 ) -> QuiverResult<Option<(ClaudeVaultCredential, Option<String>, Option<String>)>> {
-    let svc = platform.claude_keychain_service(None);
-    let acct = platform.claude_keychain_account();
-    let Some(raw) = platform.keychain_read(&svc, &acct)? else {
+    let Some(raw) = platform.claude_cli_oauth_read(None)? else {
         return Ok(None);
     };
     let Ok(oauth_json) = serde_json::from_str::<Value>(&raw) else {

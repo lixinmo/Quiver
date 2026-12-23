@@ -163,14 +163,31 @@ pub fn query_claude_quota_at(
         })
         .map_err(|e| QuiverError::Cli(format!("创建伪终端 PTY 失败: {}", e)))?;
 
+    #[cfg(windows)]
+    let mut cmd = {
+        let ext = bin.extension().and_then(|e| e.to_str()).unwrap_or("");
+        if ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat") {
+            let mut c = CommandBuilder::new("cmd.exe");
+            c.arg("/C");
+            c.arg(bin);
+            c
+        } else {
+            CommandBuilder::new(bin)
+        }
+    };
+    #[cfg(not(windows))]
     let mut cmd = CommandBuilder::new(bin);
+
     cmd.env("PATH", augmented_path());
     cmd.env("TERM", "xterm-256color");
     cmd.env("NO_COLOR", "1");
     cmd.cwd(cwd);
 
     if let Some(dir) = config_dir {
-        let dir_s = dir.to_string_lossy().trim_end_matches('/').to_string();
+        let dir_s = dir
+            .to_string_lossy()
+            .trim_end_matches(&['/', '\\'][..])
+            .to_string();
         cmd.env("CLAUDE_CONFIG_DIR", &dir_s);
     }
 

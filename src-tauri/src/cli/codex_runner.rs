@@ -47,6 +47,7 @@ pub fn query_codex_quota_at(
     cwd: &Path,
 ) -> QuiverResult<QuotaSnapshot> {
     let mut cmd = Command::new(bin);
+    crate::cli::process_util::configure_no_window(&mut cmd);
     cmd.arg("app-server")
         .env("PATH", augmented_path())
         .current_dir(cwd)

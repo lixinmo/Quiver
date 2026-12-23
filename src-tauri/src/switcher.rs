@@ -100,6 +100,27 @@ fn extract_outer_app_bundle_path(command: &str) -> Option<String> {
     }
 }
 
+fn extract_windows_desktop_exe_path(command: &str) -> Option<String> {
+    let trimmed = command.trim();
+    if let Some(rest) = trimmed.strip_prefix('"') {
+        let end = rest.find('"')?;
+        let candidate = rest[..end].trim();
+        if candidate.to_ascii_lowercase().ends_with(".exe") && candidate.contains(":\\") {
+            return Some(candidate.to_string());
+        }
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let idx = lower.find(".exe")?;
+    let end = idx + ".exe".len();
+    let candidate = trimmed[..end].trim();
+    if candidate.contains(":\\") {
+        Some(candidate.to_string())
+    } else {
+        None
+    }
+}
+
 fn split_desktop_and_cli_processes(
     processes: &[RunningProcessInfo],
 ) -> (usize, Option<String>, Vec<RunningProcessInfo>) {
@@ -122,6 +143,14 @@ fn split_desktop_and_cli_processes(
                 } else if fallback_app_path.is_none() {
                     fallback_app_path = Some(bundle);
                 }
+            } else if let Some(exe_path) = extract_windows_desktop_exe_path(&p.command) {
+                if !p.command.contains("--type=") {
+                    if main_app_path.is_none() {
+                        main_app_path = Some(exe_path);
+                    }
+                } else if fallback_app_path.is_none() {
+                    fallback_app_path = Some(exe_path);
+                }
             }
         } else {
             cli_sessions.push(p.clone());
@@ -137,16 +166,17 @@ fn split_desktop_and_cli_processes(
 
 fn desktop_client_display_name(provider: Provider, app_path: Option<&str>) -> &'static str {
     if let Some(path) = app_path {
-        if path.ends_with("/ChatGPT.app") {
+        let lower = path.to_ascii_lowercase();
+        if path.ends_with("/ChatGPT.app") || lower.ends_with("\\chatgpt.exe") {
             return "ChatGPT 客户端";
         }
-        if path.ends_with("/Codex.app") {
+        if path.ends_with("/Codex.app") || lower.ends_with("\\codex.exe") {
             return "Codex 客户端";
         }
-        if path.ends_with("/Claude.app") {
+        if path.ends_with("/Claude.app") || lower.ends_with("\\claude.exe") {
             return "Claude 客户端";
         }
-        if path.ends_with("/Antigravity.app") {
+        if path.ends_with("/Antigravity.app") || lower.ends_with("\\antigravity.exe") {
             return "Antigravity 客户端";
         }
     }
@@ -663,10 +693,8 @@ pub fn switch_account(
         }
         Provider::Claude => {
             let cred = store.read_claude_credential(platform, &target.id)?;
-            let svc = platform.claude_keychain_service(None);
-            let acct = platform.claude_keychain_account();
             let oauth_compact = serde_json::to_string(&cred.oauth_json)?;
-            platform.keychain_write(&svc, &acct, &oauth_compact)?;
+            platform.claude_cli_oauth_write(None, &oauth_compact)?;
 
             // 合并写入 ~/.claude.json 中的 oauthAccount，保留其他字段
             let claude_json_path = platform.paths().claude_json;
@@ -755,20 +783,23 @@ pub fn write_agy_global_credential(
     cli_file_json: Option<&str>,
 ) -> QuiverResult<()> {
     let encoded = platform.encode_agy_keychain_secret(keychain_json);
-    platform.keychain_write(
+    let kc_res = platform.keychain_write(
         AGY_GLOBAL_KEYCHAIN_SERVICE,
         AGY_GLOBAL_KEYCHAIN_ACCOUNT,
         &encoded,
-    )?;
+    );
 
     let cli_path = platform.paths().agy_cli_token_file;
-    if cli_path.exists() {
+    if cli_path.exists() || (platform.os_name() == "windows" && kc_res.is_err()) {
         let content = cli_file_json.unwrap_or(keychain_json);
         atomic_write_secret(&cli_path, content).map_err(|e| {
             QuiverError::Io(format!("同步 agy CLI 会话文件失败: {}", e.safe_message()))
         })?;
+        if platform.os_name() == "windows" && kc_res.is_err() {
+            return Ok(());
+        }
     }
-    Ok(())
+    kc_res
 }
 
 #[cfg(test)]

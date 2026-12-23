@@ -1,0 +1,210 @@
+name: Build & Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Release 标签（如 v0.1.0；留空则自动读取 package.json 版本号）'
+        required: false
+        type: string
+      publish_release:
+        description: '构建完成后自动发布到 GitHub Releases（取消勾选则仅构建并上传 Artifacts）'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'workflow_dispatch' && !inputs.publish_release }}
+
+jobs:
+  prepare:
+    name: Prepare Release & Frontend Check
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag_name: ${{ steps.meta.outputs.tag_name }}
+      publish: ${{ steps.meta.outputs.publish }}
+      release_id: ${{ steps.draft.outputs.release_id }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install frontend dependencies & verify TypeScript build
+        run: |
+          npm ci
+          npm run build
+
+      - name: Resolve version and release mode
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.release_tag }}
+          INPUT_PUBLISH: ${{ inputs.publish_release }}
+        run: |
+          set -euo pipefail
+          VERSION="$(node -p "require('./package.json').version")"
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG_NAME="${GITHUB_REF#refs/tags/}"
+            PUBLISH="true"
+          else
+            if [[ -n "${INPUT_TAG}" ]]; then
+              if [[ "${INPUT_TAG}" == v* ]]; then
+                TAG_NAME="${INPUT_TAG}"
+              else
+                TAG_NAME="v${INPUT_TAG}"
+              fi
+            else
+              TAG_NAME="v${VERSION}"
+            fi
+            if [[ "${INPUT_PUBLISH}" == "true" ]]; then
+              PUBLISH="true"
+            else
+              PUBLISH="false"
+            fi
+          fi
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+          echo "tag_name=${TAG_NAME}" >> "${GITHUB_OUTPUT}"
+          echo "publish=${PUBLISH}" >> "${GITHUB_OUTPUT}"
+
+      - name: Create or reuse draft GitHub Release
+        id: draft
+        if: steps.meta.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ steps.meta.outputs.tag_name }}
+          APP_VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          EXISTING_ID="$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=50" \
+            --jq ".[] | select(.tag_name == \"${TAG_NAME}\") | .id" | head -n 1 || true)"
+
+          if [[ -n "${EXISTING_ID}" ]]; then
+            echo "Reusing existing release id=${EXISTING_ID} for tag ${TAG_NAME}"
+            echo "release_id=${EXISTING_ID}" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+
+          BODY="$(cat <<EOF
+          ### 安装包说明
+
+          - **macOS（Apple Silicon / M 系列芯片）**：下载 \`Quiver_${APP_VERSION}_aarch64.dmg\`
+          - **macOS（Intel 芯片）**：下载 \`Quiver_${APP_VERSION}_x64.dmg\`
+          - **Windows（64 位）**：下载 \`Quiver_${APP_VERSION}_x64-setup.exe\`（NSIS 安装包）或 \`Quiver_${APP_VERSION}_x64_en-US.msi\`
+
+          > **macOS 首次打开提示**：开源构建未附带 Apple 付费开发者公证签名，若拖入“应用程序”后提示“已损坏”或无法验证开发者，可在终端执行一次：
+          > \`xattr -cr /Applications/Quiver.app\`
+          EOF
+          )"
+
+          RELEASE_ID="$(jq -n \
+            --arg tag "${TAG_NAME}" \
+            --arg target "${GITHUB_SHA}" \
+            --arg name "Quiver ${TAG_NAME}" \
+            --arg body "${BODY}" \
+            '{tag_name: $tag, target_commitish: $target, name: $name, body: $body, draft: true, prerelease: false}' \
+            | gh api --method POST "repos/${GITHUB_REPOSITORY}/releases" --input - --jq '.id')"
+
+          echo "Created draft release id=${RELEASE_ID}"
+          echo "release_id=${RELEASE_ID}" >> "${GITHUB_OUTPUT}"
+
+  build:
+    name: Build ${{ matrix.label }}
+    needs: prepare
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: macOS (Apple Silicon)
+            os: macos-latest
+            target: aarch64-apple-darwin
+            run_tests: true
+          - label: macOS (Intel)
+            os: macos-latest
+            target: x86_64-apple-darwin
+            run_tests: false
+          - label: Windows (x64)
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            run_tests: true
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Setup Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+          key: ${{ matrix.target }}
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Run Rust unit tests
+        if: matrix.run_tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml --target ${{ matrix.target }}
+
+      - name: Build & upload to GitHub Release
+        if: needs.prepare.outputs.publish == 'true'
+        uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          releaseId: ${{ needs.prepare.outputs.release_id }}
+          args: --target ${{ matrix.target }}
+          uploadUpdaterJson: false
+          uploadUpdaterSignatures: false
+          retryAttempts: 2
+
+      - name: Build & upload workflow artifacts (dry run)
+        if: needs.prepare.outputs.publish != 'true'
+        uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          args: --target ${{ matrix.target }}
+          uploadWorkflowArtifacts: true
+          uploadUpdaterJson: false
+          uploadUpdaterSignatures: false
+
+  publish:
+    name: Publish GitHub Release
+    needs: [prepare, build]
+    if: needs.prepare.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Publish draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
+        run: |
+          set -euo pipefail
+          URL="$(gh api --method PATCH "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" \
+            -F draft=false --jq '.html_url')"
+          echo "Published release: ${URL}"
+          echo "### Release Published" >> "${GITHUB_STEP_SUMMARY}"
+          echo "- URL: ${URL}" >> "${GITHUB_STEP_SUMMARY}"

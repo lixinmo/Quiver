@@ -917,11 +917,9 @@ impl VaultStore {
         }
         atomic_write_secret(&claude_json_path, &serde_json::to_string_pretty(&doc)?)?;
 
-        // Write scoped macOS Keychain entry so `CLAUDE_CONFIG_DIR=<dir> claude` reads it natively
-        let scoped_svc = platform.claude_keychain_service(Some(&dir));
-        let acct = platform.claude_keychain_account();
+        // Write scoped Claude CLI credential (`CLAUDE_CONFIG_DIR=<dir> claude`)
         let oauth_compact = serde_json::to_string(&cred.oauth_json)?;
-        platform.keychain_write(&scoped_svc, &acct, &oauth_compact)?;
+        platform.claude_cli_oauth_write(Some(&dir), &oauth_compact)?;
 
         // Also store backup envelope in Quiver's own vault keychain namespace
         let backup_json = serde_json::to_string(cred)?;
@@ -939,15 +937,13 @@ impl VaultStore {
         account_id: &str,
     ) -> QuiverResult<ClaudeVaultCredential> {
         let dir = self.claude_vault_dir(account_id);
-        let scoped_svc = platform.claude_keychain_service(Some(&dir));
-        let acct = platform.claude_keychain_account();
 
         let backup = platform
             .keychain_read(QUIVER_CLAUDE_VAULT_SERVICE, account_id)?
             .and_then(|raw| decode_quiver_secret(&raw).ok())
             .and_then(|s| serde_json::from_str::<ClaudeVaultCredential>(&s).ok());
 
-        if let Some(scoped_raw) = platform.keychain_read(&scoped_svc, &acct)? {
+        if let Some(scoped_raw) = platform.claude_cli_oauth_read(Some(&dir))? {
             if let Ok(scoped_oauth) = serde_json::from_str::<Value>(&scoped_raw) {
                 return Ok(ClaudeVaultCredential {
                     oauth_json: scoped_oauth,
@@ -1265,7 +1261,17 @@ pub fn atomic_write_secret(path: &Path, content: &str) -> QuiverResult<()> {
     file.write_all(content.as_bytes())?;
     file.sync_all()?;
     drop(file);
-    fs::rename(&tmp_path, path)?;
+    if let Err(_first_err) = fs::rename(&tmp_path, path) {
+        #[cfg(windows)]
+        {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            let _ = fs::remove_file(path);
+        }
+        if let Err(err) = fs::rename(&tmp_path, path) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(err.into());
+        }
+    }
     Ok(())
 }
 

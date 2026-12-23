@@ -1,6 +1,8 @@
 # Quiver
 
-面向 Claude Code、Codex 与 Antigravity 的多账号凭证管理桌面应用（基于 Tauri v2 + Rust + React）。
+[![Build & Release](https://github.com/lixinmo/Quiver/actions/workflows/release.yml/badge.svg)](https://github.com/lixinmo/Quiver/actions/workflows/release.yml)
+
+面向 Claude Code、Codex 与 Antigravity 的多账号凭证管理桌面应用（基于 Tauri v2 + Rust + React，支持 macOS Apple Silicon / Intel 与 Windows）。
 
 <p align="center">
   <img src="src-tauri/app-icon.svg" width="96" alt="Quiver Logo" />
@@ -19,16 +21,27 @@ Quiver 采用完全基于官方工具链的做法：**应用本体零逆向，�
 - **无痕沙盒查额度**：在隔离沙盒中调用官方 CLI 查询各账号的 5h / 7d 额度窗口与重置时间，无需切走当前正在使用的主账号。
 - **定时唤醒与续期预警**：支持按计划在沙盒中调用官方 CLI 提前激活滚动额度窗口（托盘后台常驻）；离线监测各账号凭证有效期并给出到期预警。
 
-## 开发与构建
+## 下载与安装
 
-需安装 Node.js、Rust 工具链，并按需在本机安装官方 `claude`、`codex` 或 `agy` CLI。
+前往 [Releases](https://github.com/lixinmo/Quiver/releases) 下载对应系统的安装包：
+
+- **macOS（Apple Silicon / M 系列芯片）**：`Quiver_<版本>_aarch64.dmg`
+- **macOS（Intel 芯片）**：`Quiver_<版本>_x64.dmg`
+- **Windows（64 位）**：`Quiver_<版本>_x64-setup.exe` 或 `Quiver_<版本>_x64_en-US.msi`
+
+> macOS 开源构建未附带 Apple 付费公证签名，首次拖入“应用程序”后若提示无法验证或已损坏，可在终端执行：`xattr -cr /Applications/Quiver.app`
+
+## 开发与发版
+
+本地开发需安装 Node.js、Rust 工具链，并按需安装官方 `claude`、`codex` 或 `agy` CLI：
 
 ```bash
 npm install
-
-# 开发模式启动
-npm run tauri dev
-
-# 构建桌面端安装包
-npm run tauri build
+npm run tauri dev    # 本地开发调试
+npm run tauri build  # 本地打包
 ```
+
+云端自动构建与发布由 GitHub Actions（[.github/workflows/release.yml](.github/workflows/release.yml)）完成：
+
+- **标签触发发版**：推送 `v*` 标签（如 `git tag v0.1.0 && git push origin v0.1.0`），自动在云端编译 macOS（Apple Silicon + Intel）与 Windows 安装包并发布到 GitHub Releases。
+- **手动触发发版**：在 GitHub 仓库 `Actions -> Build & Release -> Run workflow` 中可一键触发云端编译与发布。
